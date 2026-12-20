@@ -1,5 +1,4 @@
-
-name: FOXEL Wallpaper v1.4 APK Build
+name: FOXEL Universal APK Builder
 
 on:
   workflow_dispatch:
@@ -13,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Extract ZIP and Build FOXEL APK
+    name: FOXEL Android APK Build
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -29,10 +28,8 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools'
 
-      - name: Install Required Android SDK
+      - name: Install Android SDK 35
         run: |
           sdkmanager --install \
             "platforms;android-35" \
@@ -48,61 +45,170 @@ jobs:
         run: |
           set -euo pipefail
 
-          ZIP_FILE="FOXEL_Wallpaper_All_PolyHaven_HDRIs_v1.4.zip"
+          python3 <<'PY'
+          import os
+          import pathlib
+          import shutil
+          import subprocess
+          import sys
+          import zipfile
 
-          if [ ! -f "$ZIP_FILE" ]; then
-            echo "::error::FOXEL v1.4 ZIP not found!"
-            exit 1
-          fi
+          workspace = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
+          destination = pathlib.Path(os.environ["RUNNER_TEMP"]) / "foxel_project"
+          candidates = []
 
-          unzip -t "$ZIP_FILE"
-          mkdir -p extracted
-          unzip -q "$ZIP_FILE" -d extracted
+          for archive in workspace.rglob("*.zip"):
+              if ".git" in archive.parts:
+                  continue
 
-          SETTINGS=$(find extracted -type f \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -print -quit)
+              try:
+                  with zipfile.ZipFile(archive) as zf:
+                      if zf.testzip() is not None:
+                          continue
 
-          if [ -z "$SETTINGS" ]; then
-            echo "::error::Gradle project not found!"
-            exit 1
-          fi
+                      names = set(zf.namelist())
 
-          PROJECT_DIR=$(dirname "$SETTINGS")
+                      for setting in names:
+                          if pathlib.PurePosixPath(setting).name not in (
+                              "settings.gradle",
+                              "settings.gradle.kts"
+                          ):
+                              continue
 
-          if [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
-            echo "::error::Android app module missing!"
-            exit 1
-          fi
+                          root = str(
+                              pathlib.PurePosixPath(setting).parent
+                          )
 
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+                          if root == ".":
+                              root = ""
 
-      - name: Generate Gradle Wrapper
-        run: |
-          cd "$PROJECT_DIR"
-          gradle wrapper --gradle-version 8.7
-          chmod +x gradlew
+                          gradle_files = [
+                              f"{root}/app/build.gradle".lstrip("/"),
+                              f"{root}/app/build.gradle.kts".lstrip("/")
+                          ]
+
+                          if any(f in names for f in gradle_files):
+                              stamp = 0
+
+                              try:
+                                  stamp = int(subprocess.check_output(
+                                      [
+                                          "git", "log", "-1",
+                                          "--format=%ct", "--",
+                                          str(archive.relative_to(workspace))
+                                      ],
+                                      cwd=workspace,
+                                      text=True,
+                                      stderr=subprocess.DEVNULL
+                                  ).strip() or "0")
+                              except Exception:
+                                  pass
+
+                              candidates.append((
+                                  stamp,
+                                  archive.stat().st_size,
+                                  archive
+                              ))
+                              break
+
+              except (zipfile.BadZipFile, OSError) as error:
+                  print(f"Skipping invalid ZIP: {archive}: {error}")
+
+          if not candidates:
+              print("::error::No valid FOXEL Android ZIP found!")
+              print("Upload and commit the FOXEL ZIP without extracting it.")
+              sys.exit(1)
+
+          candidates.sort(
+              key=lambda item: (item[0], item[1]),
+              reverse=True
+          )
+
+          if (
+              len(candidates) > 1
+              and candidates[0][:2] == candidates[1][:2]
+          ):
+              print("::error::Multiple equally ranked FOXEL ZIP files found!")
+              for _, _, path in candidates:
+                  print(path)
+              sys.exit(1)
+
+          selected = candidates[0][2]
+
+          print(f"Selected ZIP: {selected}")
+
+          if destination.exists():
+              shutil.rmtree(destination)
+
+          destination.mkdir(parents=True)
+
+          with zipfile.ZipFile(selected) as zf:
+              zf.extractall(destination)
+
+          roots = []
+
+          for setting in destination.rglob("settings.gradle"):
+              root = setting.parent
+              if (
+                  (root / "app/build.gradle").is_file()
+                  or (root / "app/build.gradle.kts").is_file()
+              ):
+                  roots.append(root)
+
+          for setting in destination.rglob("settings.gradle.kts"):
+              root = setting.parent
+              if (
+                  (root / "app/build.gradle").is_file()
+                  or (root / "app/build.gradle.kts").is_file()
+              ):
+                  roots.append(root)
+
+          if len(roots) != 1:
+              print(
+                  f"::error::Expected one Android project, found {len(roots)}"
+              )
+              sys.exit(1)
+
+          project = roots[0]
+
+          with open(
+              os.environ["GITHUB_ENV"],
+              "a",
+              encoding="utf-8"
+          ) as env:
+              env.write(f"FOXEL_PROJECT_DIR={project}\n")
+
+          print(f"FOXEL project found: {project}")
+          PY
 
       - name: Build FOXEL APK
         run: |
-          cd "$PROJECT_DIR"
-          ./gradlew clean assembleDebug --no-daemon
+          set -euo pipefail
+
+          cd "$FOXEL_PROJECT_DIR"
+
+          gradle --no-daemon \
+            --stacktrace \
+            clean assembleDebug
 
       - name: Verify APK
         run: |
-          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+          set -euo pipefail
+
+          APK="$FOXEL_PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
 
           if [ ! -s "$APK" ]; then
-            echo "::error::APK build failed or APK missing!"
+            echo "::error::APK was not generated!"
             exit 1
           fi
 
           echo "FOXEL APK successfully generated!"
+          ls -lh "$APK"
 
-      - name: Upload APK
+      - name: Upload FOXEL APK
         uses: actions/upload-artifact@v4
         with:
-          name: FOXEL-Wallpaper-v1.4-APK
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          name: FOXEL-Wallpaper-APK
+          path: ${{ env.FOXEL_PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
