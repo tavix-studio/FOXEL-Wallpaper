@@ -6,65 +6,109 @@ on:
   push:
     branches:
       - main
-    paths:
-      - '*.zip'
-      - '.github/workflows/build.yml'
+      - master
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build FOXEL Wallpaper
+    name: Extract ZIP and Build FOXEL APK
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Extract FOXEL ZIP
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Find and extract FOXEL ZIP
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
 
-          ZIP_FILE=$(find . -maxdepth 1 -type f \
-            -iname "FOXEL_Wallpaper_All_PolyHaven_HDRIs_v1.4.zip" \
-            | head -n 1)
+          PREFERRED="FOXEL_Wallpaper_All_PolyHaven_HDRIs_v1.4.zip"
 
-          if [ -z "$ZIP_FILE" ]; then
-            echo "FOXEL v1.4 ZIP not found!"
+          if [ -f "$PREFERRED" ]; then
+            ZIP_FILE="$PREFERRED"
+          else
+            mapfile -t ZIP_FILES < <(find . -maxdepth 1 -type f -iname '*.zip' -printf '%f\n' | sort)
+
+            if [ "${#ZIP_FILES[@]}" -eq 0 ]; then
+              echo "::error::No ZIP file found!"
+              exit 1
+            elif [ "${#ZIP_FILES[@]}" -gt 1 ]; then
+              echo "::error::Multiple ZIP files found. Keep only the intended FOXEL ZIP."
+              printf '%s\n' "${ZIP_FILES[@]}"
+              exit 1
+            fi
+
+            ZIP_FILE="${ZIP_FILES[0]}"
+          fi
+
+          echo "Using archive: $ZIP_FILE"
+
+          mkdir -p extracted
+          unzip -t "$ZIP_FILE"
+          unzip -q "$ZIP_FILE" -d extracted
+
+          SETTINGS_FILE=$(find extracted -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::Gradle settings file not found!"
             exit 1
           fi
 
-          mkdir project
-          unzip -q "$ZIP_FILE" -d project
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
 
-          if [ ! -f project/gradlew ]; then
-            echo "Gradle wrapper not found!"
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "::error::Android app module not found!"
             exit 1
           fi
 
-          echo "FOXEL project extracted successfully."
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Build APK
-        working-directory: project
+      - name: Generate Gradle Wrapper
         run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          gradle wrapper --gradle-version 8.7
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew --version
+
+      - name: Build and verify APK
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          ./gradlew --no-daemon clean assembleDebug
+
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+
+          test -s "$APK"
+          echo "APK verified successfully!"
 
       - name: Upload FOXEL APK
         uses: actions/upload-artifact@v4
         with:
-          name: FOXEL-Wallpaper-v1.4-APK
-          path: project/app/build/outputs/apk/debug/*.apk
+          name: FOXEL-Wallpaper-v1.4-debug-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
