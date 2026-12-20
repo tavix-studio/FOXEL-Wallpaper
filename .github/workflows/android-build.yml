@@ -1,6 +1,5 @@
 
-
-name: FOXEL Wallpaper - Build APK
+name: FOXEL Wallpaper - Android Build
 
 on:
   push:
@@ -14,50 +13,50 @@ permissions:
   contents: write
 
 concurrency:
-  group: foxel-android-build
+  group: foxel-build
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build FOXEL Android APK
+    name: Build FOXEL APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
 
-      - name: Setup Gradle
+      - name: Install Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
 
-      - name: Grant Permission
-        run: chmod +x gradlew
-
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon
+      - name: Build FOXEL APK
+        run: gradle assembleDebug --no-daemon
 
       - name: Verify APK
         run: |
           test -f app/build/outputs/apk/debug/app-debug.apk
-          ls -lh app/build/outputs/apk/debug/*.apk
+          ls -lh app/build/outputs/apk/debug/
 
-      - name: Upload APK Artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: FOXEL-Wallpaper-v1.8-APK
+          name: FOXEL-Wallpaper-APK
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release
+      - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: app/build/outputs/apk/debug/*.apk
           generate_release_notes: true
+
+
