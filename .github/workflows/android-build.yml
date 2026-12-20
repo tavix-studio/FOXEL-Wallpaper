@@ -1,13 +1,10 @@
 
-name: FOXEL Wallpaper 2.0 - Android APK Build
+name: FOXEL Wallpaper 2.0 - Stable APK Build
 
 on:
   workflow_dispatch:
   push:
     branches: [main, master]
-    paths:
-      - '**'
-      - '!**/*.md'
   pull_request:
     branches: [main, master]
 
@@ -15,90 +12,155 @@ permissions:
   contents: read
 
 concurrency:
-  group: foxel-android-${{ github.ref }}
+  group: foxel-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Build and verify FOXEL APK
+    name: Build FOXEL Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
     steps:
-      - name: Checkout source
+      - name: Checkout FOXEL source
         uses: actions/checkout@v4
 
-      - name: Set up Java 17
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK and accept licenses
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v4
         with:
           accept-android-sdk-licenses: true
           log-accepted-android-sdk-licenses: false
-          packages: 'platform-tools'
 
-      - name: Install Android platform and build tools
+      - name: Install Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
+
           sdkmanager --sdk_root="$ANDROID_HOME" \
+            "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Set up Gradle 8.7
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: '8.7'
-          cache-provider: basic
-
-      - name: Validate project structure
+      - name: Install Gradle 8.7
         shell: bash
         run: |
           set -euo pipefail
-          test -f settings.gradle || test -f settings.gradle.kts
-          test -f build.gradle || test -f build.gradle.kts
-          test -f app/build.gradle || test -f app/build.gradle.kts
-          test -f app/src/main/AndroidManifest.xml
-          echo "FOXEL Android project structure verified."
+
+          curl -fL --retry 3 \
+            https://services.gradle.org/distributions/gradle-8.7-bin.zip \
+            -o "$RUNNER_TEMP/gradle.zip"
+
+          mkdir -p "$RUNNER_TEMP/gradle"
+          unzip -q "$RUNNER_TEMP/gradle.zip" \
+            -d "$RUNNER_TEMP/gradle"
+
+          echo "$RUNNER_TEMP/gradle/gradle-8.7/bin" \
+            >> "$GITHUB_PATH"
+
+          gradle --version
+
+      - name: Locate FOXEL Android project
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SETTINGS=$(find . \
+            -type f \
+            \( -name settings.gradle -o \
+               -name settings.gradle.kts \) \
+            -not -path '*/.git/*' \
+            -not -path '*/.gradle/*' \
+            | head -n 1)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::settings.gradle not found."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+
+          if [ ! -f "$PROJECT_DIR/build.gradle" ] && \
+             [ ! -f "$PROJECT_DIR/build.gradle.kts" ]; then
+            echo "::error::Root build.gradle not found."
+            exit 1
+          fi
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && \
+             [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "::error::App Gradle file not found."
+            exit 1
+          fi
+
+          if [ ! -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml" ]; then
+            echo "::error::AndroidManifest.xml not found."
+            exit 1
+          fi
+
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+          echo "FOXEL project: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
 
       - name: Build FOXEL Debug APK
-        shell: bash
-        run: |
-          set -o pipefail
-          gradle --no-daemon --stacktrace \
-            --warning-mode all clean assembleDebug
-
-      - name: Verify APK
+        working-directory: ${{ steps.project.outputs.dir }}
         shell: bash
         run: |
           set -euo pipefail
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK"
+
+          gradle \
+            --no-daemon \
+            --stacktrace \
+            --warning-mode all \
+            clean assembleDebug
+
+      - name: Verify APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK=$(find app/build/outputs/apk \
+            -type f -name '*.apk' \
+            | head -n 1)
+
+          if [ -z "$APK" ] || [ ! -s "$APK" ]; then
+            echo "::error::APK was not generated."
+            exit 1
+          fi
+
           unzip -t "$APK" >/dev/null
 
-          "$ANDROID_HOME/build-tools/35.0.0/aapt" \
-            dump badging "$APK" > "$RUNNER_TEMP/badging.txt"
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+
+          "$AAPT" dump badging "$APK" \
+            | tee "$RUNNER_TEMP/foxel-apk-info.txt"
 
           grep -q "package: name='com.foxel.wallpaper'" \
-            "$RUNNER_TEMP/badging.txt"
+            "$RUNNER_TEMP/foxel-apk-info.txt"
 
-          mkdir -p "$RUNNER_TEMP/foxel-artifacts"
+          mkdir -p "$RUNNER_TEMP/foxel-output"
 
           cp "$APK" \
-            "$RUNNER_TEMP/foxel-artifacts/FOXEL-Wallpaper-2.0-debug.apk"
+            "$RUNNER_TEMP/foxel-output/FOXEL-Wallpaper-2.0-debug.apk"
 
-          sha256sum "$RUNNER_TEMP/foxel-artifacts/FOXEL-Wallpaper-2.0-debug.apk" \
-            > "$RUNNER_TEMP/foxel-artifacts/SHA256SUMS.txt"
+          sha256sum \
+            "$RUNNER_TEMP/foxel-output/FOXEL-Wallpaper-2.0-debug.apk" \
+            > "$RUNNER_TEMP/foxel-output/SHA256SUMS.txt"
 
-      - name: Upload installable APK
+          echo "APK verification successful."
+
+      - name: Upload FOXEL APK
         uses: actions/upload-artifact@v4
         with:
           name: FOXEL-Wallpaper-2.0-Debug-APK
-          path: ${{ runner.temp }}/foxel-artifacts/*
+          path: ${{ runner.temp }}/foxel-output/*
           if-no-files-found: error
           retention-days: 30
 
@@ -108,7 +170,7 @@ jobs:
         with:
           name: FOXEL-Wallpaper-2.0-Build-Reports
           path: |
-            app/build/reports/**
-            app/build/outputs/logs/**
+            **/build/reports/**
+            **/build/outputs/logs/**
           if-no-files-found: ignore
           retention-days: 14
