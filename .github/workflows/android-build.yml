@@ -1,4 +1,4 @@
-name: FOXEL Wallpaper v1.5 APK Builder
+name: FOXEL Wallpaper - Android APK Build
 
 on:
   workflow_dispatch:
@@ -6,23 +6,14 @@ on:
     branches:
       - main
       - master
-    paths:
-      - '*.zip'
-      - '**/*.zip'
-      - '.github/workflows/build.yml'
 
 permissions:
   contents: read
 
-concurrency:
-  group: foxel-apk-build
-  cancel-in-progress: true
-
 jobs:
   build:
-    name: Build FOXEL Android APK
+    name: Build FOXEL APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
 
     steps:
       - name: Checkout Repository
@@ -37,136 +28,50 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK 35
+      - name: Install Android SDK Packages
         run: |
-          set -euo pipefail
-          sdkmanager --licenses
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
+          yes | sdkmanager --licenses
 
-      - name: Setup Gradle 8.7
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-
-      - name: Locate and Extract FOXEL v1.5
+      - name: Find and Extract Android Project
         shell: bash
         run: |
-          set -euo pipefail
+          set -e
 
-          ZIP_FILE=""
+          mkdir -p "$RUNNER_TEMP/foxel-source"
 
-          # Find the intended v1.5 archive anywhere in repository
-          while IFS= read -r -d '' file; do
-            name=$(basename "$file")
-            if [[ "$name" == "FOXEL_Wallpaper_v1.5_Fast_Load_Downloading_Tab.zip" ]]; then
-              ZIP_FILE="$file"
-              break
-            fi
-          done < <(find . -type f -iname '*.zip' -print0)
+          ZIP_FILE=$(find . -type f -iname "*.zip" | head -n 1)
 
-          # Fallback if the archive has been renamed
-          if [ -z "$ZIP_FILE" ]; then
-            mapfile -d '' ZIP_FILES < <(
-              find . -type f -iname '*.zip' -print0
-            )
-
-            if [ "${#ZIP_FILES[@]}" -ne 1 ]; then
-              echo "::error::Could not uniquely identify FOXEL ZIP."
-              printf '%s\n' "${ZIP_FILES[@]}"
-              exit 1
-            fi
-
-            ZIP_FILE="${ZIP_FILES[0]}"
+          if [ -n "$ZIP_FILE" ]; then
+            echo "Found ZIP: $ZIP_FILE"
+            unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/foxel-source"
+            PROJECT_DIR=$(find "$RUNNER_TEMP/foxel-source" -type f -name "gradlew" -printf '%h\n' | head -n 1)
+          else
+            PROJECT_DIR=$(find . -type f -name "gradlew" -printf '%h\n' | head -n 1)
           fi
 
-          echo "Selected archive: $ZIP_FILE"
-
-          unzip -t "$ZIP_FILE"
-
-          DEST="$RUNNER_TEMP/foxel_project"
-          mkdir -p "$DEST"
-
-          unzip -q "$ZIP_FILE" -d "$DEST"
-
-          SETTINGS_FILE=$(find "$DEST" -type f \
-            \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -print -quit)
-
-          if [ -z "$SETTINGS_FILE" ]; then
-            echo "::error::Gradle settings file missing!"
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Android Gradle project or gradlew not found."
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Android project found: $PROJECT_DIR"
 
-          if [ ! -f "$PROJECT_DIR/build.gradle" ] && \
-             [ ! -f "$PROJECT_DIR/build.gradle.kts" ]; then
-            echo "::error::Root Gradle build file missing!"
-            exit 1
-          fi
-
-          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && \
-             [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "::error::Android app module missing!"
-            exit 1
-          fi
-
-          echo "FOXEL_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-          echo "FOXEL project located successfully."
-
-      - name: Verify Build Configuration
+      - name: Build Debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
         run: |
-          set -euo pipefail
-          cd "$FOXEL_PROJECT_DIR"
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
-          echo "Java version:"
-          java -version
-
-          echo "Gradle version:"
-          gradle --version
-
-          echo "Android project:"
-          cat settings.gradle
-
-      - name: Build FOXEL Debug APK
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd "$FOXEL_PROJECT_DIR"
-
-          gradle \
-            --no-daemon \
-            --stacktrace \
-            clean \
-            assembleDebug
-
-      - name: Verify APK
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          APK="$FOXEL_PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
-
-          if [ ! -s "$APK" ]; then
-            echo "::error::APK generation failed!"
-            exit 1
-          fi
-
-          echo "APK BUILD SUCCESSFUL"
-          ls -lh "$APK"
-
-          mkdir -p "$RUNNER_TEMP/foxel-release"
-          cp "$APK" "$RUNNER_TEMP/foxel-release/FOXEL-Wallpaper-v1.5.apk"
-
-      - name: Upload Final APK
+      - name: Upload FOXEL APK
         uses: actions/upload-artifact@v4
         with:
-          name: FOXEL-Wallpaper-v1.5-APK
-          path: ${{ runner.temp }}/foxel-release/FOXEL-Wallpaper-v1.5.apk
+          name: FOXEL-Wallpaper-APK
+          path: |
+            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
