@@ -1,27 +1,26 @@
 
-name: FOXEL Wallpaper APK Build
+name: FOXEL Wallpaper v1.4 APK Build
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
-  workflow_dispatch:
+    paths:
+      - '*.zip'
+      - '.github/workflows/build.yml'
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Build FOXEL Wallpaper
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
-
-      - name: Extract FOXEL ZIP
-        run: |
-          mkdir -p project
-          unzip -q "FOXEL_Wallpaper_Full_Quality_v1.3.zip" -d project
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -29,19 +28,43 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Gradle 8.7
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Extract FOXEL ZIP
+        shell: bash
+        run: |
+          set -e
+
+          ZIP_FILE=$(find . -maxdepth 1 -type f \
+            -iname "FOXEL_Wallpaper_All_PolyHaven_HDRIs_v1.4.zip" \
+            | head -n 1)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "FOXEL v1.4 ZIP not found!"
+            exit 1
+          fi
+
+          mkdir project
+          unzip -q "$ZIP_FILE" -d project
+
+          if [ ! -f project/gradlew ]; then
+            echo "Gradle wrapper not found!"
+            exit 1
+          fi
+
+          echo "FOXEL project extracted successfully."
 
       - name: Build APK
         working-directory: project
-        run: gradle assembleDebug
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
 
-      - name: Upload APK
+      - name: Upload FOXEL APK
         uses: actions/upload-artifact@v4
         with:
-          name: FOXEL-Full-Quality-APK
+          name: FOXEL-Wallpaper-v1.4-APK
           path: project/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
