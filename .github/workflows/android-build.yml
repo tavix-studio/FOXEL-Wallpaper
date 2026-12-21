@@ -1,200 +1,65 @@
 
-name: FOXEL Wallpaper 2.0 - Auto ZIP APK Builder
+name: FOXEL Android APK Build
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
+    branches:
+      - main
+      - master
+    paths:
+      - "**"
+      - "!README.md"
 
 permissions:
   contents: read
 
 concurrency:
-  group: foxel-auto-build-${{ github.ref }}
+  group: foxel-android-build
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Extract and Build FOXEL APK
+    name: Build FOXEL APK
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout FOXEL Repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          accept-android-sdk-licenses: true
-          log-accepted-android-sdk-licenses: false
+          gradle-version: "8.7"
 
-      - name: Install Android SDK Packages
+      - name: Generate Gradle Wrapper if Missing
         shell: bash
         run: |
-          set -euo pipefail
-          sdkmanager --sdk_root="$ANDROID_HOME" \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-      - name: Install Gradle 8.7
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          curl -fL --retry 3 \
-            https://services.gradle.org/distributions/gradle-8.7-bin.zip \
-            -o "$RUNNER_TEMP/gradle.zip"
-
-          mkdir -p "$RUNNER_TEMP/gradle"
-          unzip -q "$RUNNER_TEMP/gradle.zip" \
-            -d "$RUNNER_TEMP/gradle"
-
-          echo "$RUNNER_TEMP/gradle/gradle-8.7/bin" \
-            >> "$GITHUB_PATH"
-
-      - name: Extract and Locate Android Project
-        id: project
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          SEARCH_ROOT="$GITHUB_WORKSPACE"
-          SOURCE_DIR="$RUNNER_TEMP/foxel-source"
-          mkdir -p "$SOURCE_DIR"
-
-          find_settings() {
-            find "$1" \
-              \( -path '*/.git' -o -path '*/.gradle' \
-                 -o -path '*/build' \) -prune -o \
-              -type f \
-              \( -name settings.gradle \
-                 -o -name settings.gradle.kts \) \
-              -print -quit
-          }
-
-          SETTINGS=$(find_settings "$SEARCH_ROOT" || true)
-
-          if [ -z "$SETTINGS" ]; then
-            echo "Android project not found directly."
-            echo "Searching uploaded ZIP files..."
-
-            ZIP_FOUND=false
-
-            while IFS= read -r -d '' ZIP_FILE; do
-              echo "Checking: $ZIP_FILE"
-
-              if unzip -Z1 "$ZIP_FILE" | \
-                grep -Eq '(^|/)settings\.gradle(\.kts)?$'; then
-
-                echo "Valid Android project ZIP found."
-
-                unzip -q "$ZIP_FILE" -d "$SOURCE_DIR"
-
-                SETTINGS=$(find_settings "$SOURCE_DIR" || true)
-
-                if [ -n "$SETTINGS" ]; then
-                  ZIP_FOUND=true
-                  break
-                fi
-              fi
-            done < <(
-              find "$GITHUB_WORKSPACE" \
-                -type f -iname '*.zip' \
-                -print0
-            )
-
-            if [ "$ZIP_FOUND" != "true" ]; then
-              echo "::error::No ZIP containing an Android Gradle project was found."
-              exit 1
-            fi
+          if [ ! -f gradlew ]; then
+            gradle wrapper --gradle-version 8.7
           fi
+          chmod +x gradlew
 
-          PROJECT_DIR=$(dirname "$SETTINGS")
-
-          if [ ! -f "$PROJECT_DIR/app/src/main/AndroidManifest.xml" ]; then
-            echo "::error::AndroidManifest.xml not found."
-            exit 1
-          fi
-
-          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && \
-             [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "::error::App Gradle build file not found."
-            exit 1
-          fi
-
-          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-
-          echo "FOXEL project found:"
-          echo "$PROJECT_DIR"
-          ls -la "$PROJECT_DIR"
-
-      - name: Build FOXEL Debug APK
-        working-directory: ${{ steps.project.outputs.dir }}
-        shell: bash
+      - name: Validate Project
         run: |
-          set -euo pipefail
+          test -f settings.gradle || test -f settings.gradle.kts
+          test -f build.gradle || test -f build.gradle.kts
+          test -f app/build.gradle || test -f app/build.gradle.kts
 
-          gradle --version
-
-          gradle \
-            --no-daemon \
-            --stacktrace \
-            --warning-mode all \
-            clean assembleDebug
-
-      - name: Verify Generated APK
-        working-directory: ${{ steps.project.outputs.dir }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          APK=$(find app/build/outputs/apk/debug \
-            -type f -name '*.apk' -print -quit)
-
-          if [ -z "$APK" ] || [ ! -s "$APK" ]; then
-            echo "::error::APK was not generated."
-            exit 1
-          fi
-
-          unzip -t "$APK" >/dev/null
-
-          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
-
-          "$AAPT" dump badging "$APK" \
-            | tee "$RUNNER_TEMP/foxel-apk-info.txt"
-
-          mkdir -p "$RUNNER_TEMP/foxel-output"
-
-          cp "$APK" \
-            "$RUNNER_TEMP/foxel-output/FOXEL-Wallpaper-2.0.apk"
-
-          sha256sum \
-            "$RUNNER_TEMP/foxel-output/FOXEL-Wallpaper-2.0.apk" \
-            > "$RUNNER_TEMP/foxel-output/SHA256SUMS.txt"
+      - name: Build Debug APK
+        run: ./gradlew --no-daemon clean assembleDebug
 
       - name: Upload FOXEL APK
         uses: actions/upload-artifact@v4
         with:
-          name: FOXEL-Wallpaper-2.0-APK
-          path: ${{ runner.temp }}/foxel-output/*
+          name: FOXEL-Android-APK
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload Build Reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: FOXEL-Wallpaper-Build-Reports
-          path: |
-            **/build/reports/**
-            **/build/outputs/logs/**
-          if-no-files-found: ignore
           retention-days: 14
