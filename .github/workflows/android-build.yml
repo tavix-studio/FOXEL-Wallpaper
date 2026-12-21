@@ -39,27 +39,75 @@ jobs:
         with:
           gradle-version: "8.7"
 
-      - name: Generate Gradle Wrapper if Missing
+      - name: Extract FOXEL ZIP and locate Android project
         shell: bash
         run: |
-          if [ ! -f gradlew ]; then
-            gradle wrapper --gradle-version 8.7
-          fi
-          chmod +x gradlew
+          set -euo pipefail
 
-      - name: Validate Project
-        run: |
-          test -f settings.gradle || test -f settings.gradle.kts
-          test -f build.gradle || test -f build.gradle.kts
-          test -f app/build.gradle || test -f app/build.gradle.kts
+          ZIP_FILE="FOXEL_Wallpaper_2.3_Navigation_Split.zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "::error::ZIP file not found: $ZIP_FILE"
+            ls -la
+            exit 1
+          fi
+
+          mkdir -p "$RUNNER_TEMP/foxel-extracted"
+          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/foxel-extracted"
+
+          SETTINGS_FILE="$(find "$RUNNER_TEMP/foxel-extracted" -type f \( -name settings.gradle -o -name settings.gradle.kts \) -print -quit)"
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::Gradle settings file not found inside ZIP"
+            unzip -l "$ZIP_FILE" | head -200
+            exit 1
+          fi
+
+          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+
+          if [ ! -f "$PROJECT_DIR/build.gradle" ] && [ ! -f "$PROJECT_DIR/build.gradle.kts" ]; then
+            echo "::error::Root build.gradle not found"
+            exit 1
+          fi
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle" ] && [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "::error::App module Gradle file not found"
+            find "$PROJECT_DIR" -maxdepth 3 -type f
+            exit 1
+          fi
+
+          echo "FOXEL_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "FOXEL project found: $PROJECT_DIR"
 
       - name: Build Debug APK
-        run: ./gradlew --no-daemon clean assembleDebug
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon -p "$FOXEL_PROJECT_DIR" clean assembleDebug
+
+      - name: Collect FOXEL APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/foxel-apk"
+
+          find "$FOXEL_PROJECT_DIR" -type f \
+            -path "*/build/outputs/apk/debug/*.apk" \
+            -exec cp {} "$RUNNER_TEMP/foxel-apk/" \;
+
+          if ! find "$RUNNER_TEMP/foxel-apk" -maxdepth 1 -name "*.apk" | grep -q .; then
+            echo "::error::APK not found"
+            exit 1
+          fi
+
+          ls -lh "$RUNNER_TEMP/foxel-apk"
 
       - name: Upload FOXEL APK
         uses: actions/upload-artifact@v4
         with:
           name: FOXEL-Android-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: ${{ runner.temp }}/foxel-apk/*.apk
           if-no-files-found: error
           retention-days: 14
