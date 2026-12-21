@@ -36,7 +36,7 @@ jobs:
         with:
           packages: 'platform-tools'
 
-      - name: Install Android SDK 35
+      - name: Install Android SDK
         run: |
           sdkmanager --install \
             "platforms;android-35" \
@@ -52,9 +52,13 @@ jobs:
         run: |
           set -euo pipefail
 
-          ZIP_FILE="FOXEL_Wallpaper_2.3_Navigation_Split.zip"
+          ZIP_FILE="FOXEL_Wallpaper_2.3_Navigation_Split_Updated.zip"
 
-          test -f "$ZIP_FILE"
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "::error::FOXEL ZIP not found: $ZIP_FILE"
+            ls -lah
+            exit 1
+          fi
 
           mkdir -p "$RUNNER_TEMP/foxel-project"
 
@@ -68,6 +72,7 @@ jobs:
 
           if [ -z "$SETTINGS_FILE" ]; then
             echo "::error::Gradle settings file not found"
+            find "$RUNNER_TEMP/foxel-project" -maxdepth 4 -type f
             exit 1
           fi
 
@@ -87,15 +92,19 @@ jobs:
 
           echo "FOXEL_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
+          echo "FOXEL project found successfully."
+
       - name: Generate Gradle Wrapper
         run: |
           cd "$FOXEL_PROJECT_DIR"
 
-          gradle wrapper --gradle-version 8.7
+          gradle wrapper \
+            --gradle-version 8.7 \
+            --distribution-type bin
 
           chmod +x gradlew
 
-      - name: Build FOXEL APK
+      - name: Build FOXEL Debug APK
         run: |
           cd "$FOXEL_PROJECT_DIR"
 
@@ -104,7 +113,7 @@ jobs:
             --stacktrace \
             clean assembleDebug
 
-      - name: Collect APK
+      - name: Verify APK
         shell: bash
         run: |
           set -euo pipefail
@@ -116,11 +125,17 @@ jobs:
             -path "*/build/outputs/apk/debug/*.apk" \
             -exec cp {} "$RUNNER_TEMP/foxel-output/" \;
 
-          test -n "$(find "$RUNNER_TEMP/foxel-output" -name '*.apk' -print -quit)"
+          if ! find "$RUNNER_TEMP/foxel-output" \
+            -name '*.apk' | grep -q .; then
+            echo "::error::APK not generated"
+            exit 1
+          fi
 
           cd "$RUNNER_TEMP/foxel-output"
 
           sha256sum *.apk > SHA256SUMS.txt
+
+          ls -lh
 
       - name: Upload FOXEL APK
         uses: actions/upload-artifact@v4
@@ -129,3 +144,14 @@ jobs:
           path: ${{ runner.temp }}/foxel-output/*
           if-no-files-found: error
           retention-days: 30
+
+      - name: Upload Build Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FOXEL-Build-Reports
+          path: |
+            **/build/reports/**
+            **/build/outputs/logs/**
+          if-no-files-found: ignore
+          retention-days: 14
